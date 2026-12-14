@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>기능별 3D 뇌 지도</title>
+<meta name="claude:search" content="사람 뇌를 기능별로 색칠한 3D 뇌 지도. 마우스로 돌리고 확대하면서 대뇌피질 68개 영역과 해마, 편도체, 기저핵, 시상, 소뇌, 뇌간을 눌러 기능 설명을 읽는다. 기능별, 엽별, Yeo 7 네트워크별로 색을 바꾸고 한 묶음만 골라 볼 수 있다. 자동 소개를 켜면 뇌가 한 바퀴 돌면서 각 부위가 빛나고 말풍선으로 설명이 나온다. 인터랙티브 뇌 아틀라스, brain atlas viewer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* 레이아웃: 왼쪽 큰 3D 무대 + 오른쪽 읽는 패널. 표본 도감처럼 차분한 종이색 바탕에 색은 뇌에만 쓴다. */
+:root{--bg:#eef0ec;--panel:#f8f9f6;--ink:#1d2622;--mute:#5d6964;--line:#cfd5cf;--accent:#0f6b5c;--stage:#e3e7e1;
+--body:"IBM Plex Sans KR",system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121816;--panel:#19211e;--ink:#e6ece8;--mute:#97a39d;--line:#2d3833;--accent:#5fd0b9;--stage:#0d1210;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121816;--panel:#19211e;--ink:#e6ece8;--mute:#97a39d;--line:#2d3833;--accent:#5fd0b9;--stage:#0d1210;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.6 var(--body)}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{display:grid;grid-template-columns:minmax(0,1fr) 380px;grid-template-rows:auto minmax(0,1fr);height:100%}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.top h1{font-size:17px;font-weight:600;margin:0;letter-spacing:-.01em}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:6px 14px;cursor:pointer;color:var(--mute)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--panel);font-weight:500}
+.play{border:1px solid var(--accent);background:transparent;color:var(--accent);border-radius:8px;padding:6px 14px;cursor:pointer;font-weight:500;margin-left:auto}
+.play[aria-pressed="true"]{background:var(--accent);color:var(--panel)}
+.top .lbl{font:12px var(--mono);color:var(--mute);margin-right:-12px}
+@media (max-width:860px){.app{display:block;height:auto}.stage{height:62vh}}
+</style>
+<div class="app">
+<header class="top">
+  <h1>기능별 3D 뇌 지도</h1>
+  <span class="lbl">색 기준</span>
+  <div class="seg" id="modes" role="group" aria-label="색 기준">
+    <button data-mode="cat" aria-pressed="true">기능</button>
+    <button data-mode="lobe" aria-pressed="false">엽</button>
+    <button data-mode="net" aria-pressed="false">네트워크</button>
+  </div>
+  <span class="lbl">보는 방향</span>
+  <div class="seg" id="views" role="group" aria-label="보는 방향">
+    <button data-v="L">왼쪽</button><button data-v="R">오른쪽</button><button data-v="F">앞</button><button data-v="B">뒤</button><button data-v="T">위</button><button data-v="U">아래</button>
+  </div>
+  <button id="tourBtn" class="play" aria-pressed="false">▶ 자동 소개</button>
+</header>
+
+<style>
+.stage{position:relative;background:var(--stage);min-height:320px;overflow:hidden}
+.stage canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+.stage canvas:active{cursor:grabbing}
+.hint{position:absolute;left:16px;bottom:12px;font:12px var(--mono);color:var(--mute);pointer-events:none}
+.status{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);pointer-events:none;text-align:center;padding:16px}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:3px 9px;border-radius:6px;font-size:13px;white-space:nowrap;transform:translate(12px,14px);display:none}
+.bubble{position:absolute;z-index:5;width:max-content;max-width:min(300px,calc(100% - 24px));background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 14px 8px;box-shadow:0 6px 22px rgba(0,0,0,.18);transform:translate(-50%,calc(-100% - 16px));display:none;font-size:14px;line-height:1.5}
+.bubble::after{content:"";position:absolute;left:var(--tail,50%);bottom:-7px;width:12px;height:12px;background:var(--panel);border-right:1px solid var(--line);border-bottom:1px solid var(--line);transform:translateX(-50%) rotate(45deg)}
+.bubble.below{transform:translate(-50%,16px)}
+.bubble.below::after{bottom:auto;top:-7px;transform:translateX(-50%) rotate(225deg)}
+.bubble b{font-size:15.5px}
+.bubble .k{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mute)}
+.bubble p{margin:4px 0 6px}
+.bubble .f{display:flex;align-items:center;gap:6px;font:12px var(--mono);color:var(--mute)}
+.bubble .f span{margin-right:auto}
+.bubble button{border:1px solid var(--line);background:transparent;border-radius:6px;padding:1px 9px;cursor:pointer;font-size:12.5px}
+.tools{position:absolute;right:12px;top:12px;display:grid;gap:8px;background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;width:210px}
+.tools label{display:grid;gap:2px}
+.tools .row{display:flex;gap:14px}
+.tools .row label{display:flex;gap:6px;align-items:center}
+.tools input[type=range]{width:100%;accent-color:var(--accent)}
+</style>
+<main class="stage" id="stage">
+  <canvas id="c" aria-label="3D 뇌 모델. 끌어서 돌리고 휠로 확대한다."></canvas>
+  <div class="status" id="status">뇌 모델을 불러오는 중…</div>
+  <div class="tip" id="tip"></div>
+  <div class="bubble" id="bubble" role="status" aria-live="polite"></div>
+  <div class="tools">
+    <label for="opa">피질 투명하게 (속 구조 보기)<input id="opa" type="range" min="0" max="100" value="0"></label>
+    <label for="gap">좌우 반구 벌리기<input id="gap" type="range" min="0" max="100" value="0"></label>
+    <div class="row"><label for="showL"><input id="showL" type="checkbox" checked>좌반구</label><label for="showR"><input id="showR" type="checkbox" checked>우반구</label></div>
+  </div>
+  <div class="hint">끌기: 회전 · 휠: 확대 · 오른쪽 버튼 끌기: 이동 · 누르기: 설명 · 자동 소개 중 ← → 키: 이전·다음, Esc: 멈춤</div>
+</main>
+
+<style>
+.side{border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:18px}
+@media (max-width:860px){.side{border-left:0;border-top:1px solid var(--line)}}
+.side h2{font:500 12px var(--mono);color:var(--mute);margin:0 0 8px;text-transform:none;letter-spacing:.02em}
+.info{border:1px solid var(--line);border-radius:10px;padding:14px;min-height:150px}
+.info .where{font:12px var(--mono);color:var(--mute)}
+.info h3{font-size:20px;font-weight:600;margin:2px 0 0;line-height:1.3;text-wrap:balance}
+.info .en{color:var(--mute);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:99px;padding:1px 10px;font-size:12.5px}
+.sw{width:10px;height:10px;border-radius:3px;flex:none}
+.info p{margin:8px 0 0}
+.bar{display:flex;height:12px;border-radius:4px;overflow:hidden;margin-top:6px;border:1px solid var(--line)}
+.netlist{font-size:12.5px;color:var(--mute);margin-top:4px;font-variant-numeric:tabular-nums}
+.legend{display:grid;gap:2px}
+.legend button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:7px;padding:4px 8px;cursor:pointer}
+.legend button:hover{border-color:var(--line)}
+.legend button[aria-pressed="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.legend .n{margin-left:auto;font:12px var(--mono);color:var(--mute)}
+.legend .sw{width:14px;height:14px}
+.extra{border-left:3px solid var(--line);padding-left:10px;color:var(--mute);font-size:14px}
+.tag{display:inline-block;font:500 11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-right:6px;color:var(--ink)}
+.refs{font:12px var(--mono);color:var(--mute)}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+details{font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:12px}
+details summary{cursor:pointer;color:var(--ink)}
+details li{margin:6px 0}
+details ul{padding-left:18px;margin:8px 0 0}
+</style>
+<aside class="side">
+  <section>
+    <h2>선택한 영역</h2>
+    <div class="info" id="info">
+      <div class="where">아직 선택하지 않음</div>
+      <h3>뇌의 한 영역을 눌러 보세요</h3>
+      <p>대뇌피질 68개 영역(반구마다 34개)과 해마, 편도체, 기저핵, 시상, 소뇌, 뇌간을 따로 누를 수 있습니다. 속에 있는 구조는 왼쪽 위 상자에서 피질을 투명하게 하거나, 아래 목록에서 묶음을 골라 보세요.</p>
+    </div>
+  </section>
+  <section>
+    <h2 id="legT">기능별 묶음 · 누르면 그 묶음만 보기</h2>
+    <div class="legend" id="legend"></div>
+    <p class="note" id="legNote"></p>
+  </section>
+  <details>
+    <summary>자료 출처와 읽는 법</summary>
+    <ul>
+      <li><b>뇌 모양</b>: 실제 사람 MRI를 FreeSurfer로 처리해 만든 표면 메쉬. BrainPainter 저장소(Marinescu 외, 2019, CC BY 3.0)의 템플릿을 면 수를 약 4분의 1로 줄여 사용했습니다.</li>
+      <li><b>영역 경계</b>: Desikan-Killiany 지도(Desikan 외, 2006, NeuroImage). 이랑과 고랑 모양을 기준으로 반구당 34개 영역으로 나눕니다. 피질하 구조는 FreeSurfer aseg 구획입니다.</li>
+      <li><b>네트워크</b>: Yeo 외(2011, J Neurophysiol)의 7개 네트워크. 1,000명의 휴지기 fMRI에서 함께 활동하는 영역끼리 묶은 지도입니다. 표준 뇌(fsaverage5)에서 각 영역과 네트워크가 겹치는 면적 비율을 직접 계산해, 가장 많이 겹치는 네트워크 색을 칠했습니다.</li>
+      <li><b>기능 설명</b>: 갖고 있는 교재 5권의 내용과 대조했습니다. 교재에서 확인한 내용은 본문으로, 교재에 없는 내용은 "교재 밖 보충" 표시를 달아 구분했습니다. 쪽수는 PDF 파일의 쪽 번호입니다.</li>
+      <li><b>교재 약어</b>: BN = Introduction to Behavioral Neuroscience (OpenStax), FN = Foundations of Neuroscience, IN = Introduction to Neuroscience, ON = Open Neuroscience Initiative, BF = Brain Facts.</li>
+      <li>영역 하나에 기능 하나가 대응하는 것은 아닙니다. 일차 감각·운동 영역은 대응이 뚜렷하지만 고차 기능은 여러 영역이 네트워크로 함께 처리하므로, 기능 색은 그 영역의 대표 역할 하나를 고른 것입니다.</li>
+      <li>이 모델은 한 사람의 뇌입니다. 사람마다 주름 모양과 영역 경계가 조금씩 다릅니다.</li>
+    </ul>
+  </details>
+</aside>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const CAT={motor:['운동','#e4572e'],mctl:['운동 조절·학습','#f29e4c'],somato:['체성감각','#e9c63f'],visual:['시각','#8a5fbf'],aud:['청각','#1f9e8f'],lang:['언어','#2f7fe0'],exec:['집행기능 (계획·통제)','#2e8b57'],attn:['주의·공간 지각','#74c0e3'],mem:['기억','#e07fb0'],emo:['정서·보상','#b3247f'],sem:['의미·사회 인지','#9aa86b'],self:['자기 참조·내적 사고','#5a5fd0'],intero:['내수용감각·미각','#b06a2c'],relay:['중계·항상성·생명 유지','#5b7a93'],conn:['반구 연결','#c9cdc8']};
+const LOBE={F:['전두엽','#4c78a8'],P:['두정엽','#f58518'],T:['측두엽','#54a24b'],O:['후두엽','#b279a2'],C:['대상피질','#e45756'],I:['섬엽','#e3b92e'],BG:['기저핵','#56b3ac'],LS:['해마·편도체','#ff8fa0'],DI:['간뇌','#9d755d'],CB:['소뇌','#a89f9a'],BS:['뇌간','#6f6763'],CC:['뇌량','#c9cdc8']};
+const NET=[['시각','#781286'],['체성운동','#4682b4'],['배측 주의','#00760e'],['복측 주의 (현출성)','#c43afa'],['변연','#b9d67a'],['전두두정 (제어)','#e69422'],['기본 모드','#cd3e4e']];
+const NONE=['피질 지도 범위 밖','#8e9692'];
+// id: [한글, 영문, 엽, 기능, 교재와 일치하는 설명, 교재 밖 보충, 교재 근거]
+const R={
+precentral:['중심전회','Precentral gyrus','F','motor','일차운동피질(M1)이 있는 곳입니다. 수의 운동을 계획하고 실행하는 명령을 내려보내며, 움직일 수 있는 신체 부위가 순서대로 배열된 운동 지도(호문쿨루스)가 있습니다. 정교하게 움직이는 부위일수록 지도에서 넓은 면적을 차지합니다.','','BN p.473, p.487 · FN p.185'],
+paracentral:['중심곁소엽','Paracentral lobule','F','motor','','반구 안쪽 면에서 일차운동피질과 일차체성감각피질이 이어지는 부분입니다. 다리와 발의 운동·감각을 맡고 배뇨 조절에도 관여합니다.',''],
+caudalmiddlefrontal:['중전두회 뒤쪽','Caudal middle frontal gyrus','F','motor','전운동피질과 전두안구영역(FEF)을 포함합니다. 전운동피질은 움직임의 힘과 거리를 미리 계획하고, 전두안구영역은 눈을 빠르게 옮기는 운동(단속 운동)과 자발적인 주의 이동을 맡는 배측 주의 네트워크의 일부입니다.','','BN p.463, p.851 · ON p.376'],
+superiorfrontal:['상전두회','Superior frontal gyrus','F','exec','뒤쪽 안쪽 면에 보조운동영역(SMA)이 있어 여러 동작을 순서대로 이어 붙이는 운동 계획을 맡습니다.','앞쪽은 작업기억과 자기에 관한 생각에 관여해, 기본 모드 네트워크와도 많이 겹칩니다.','BN p.463 · ON p.376'],
+rostralmiddlefrontal:['중전두회 앞쪽','Rostral middle frontal gyrus','F','exec','배외측 전전두피질(DLPFC)의 대부분입니다. 고차 집행기능을 맡아 상황의 규칙과 목표를 파악하고 행동을 계속 수정합니다. 작업기억에 중요하며, 당장의 보상보다 장기적으로 이로운 행동을 고르게 하는 정서 조절에도 관여합니다.','','ON p.376 · BN p.616 · IN p.693'],
+frontalpole:['전두극','Frontal pole','F','exec','가장 앞쪽 전전두피질(브로드만 10번)로, 고차 집행기능을 맡습니다.','여러 목표를 동시에 유지하고, 먼 미래를 계획하며, 자기 생각을 점검하는 메타인지에 관여합니다.','ON p.376 · BN p.873'],
+parsopercularis:['하전두회 덮개부','Pars opercularis','F','lang','좌반구에서는 브로카 영역의 일부(브로드만 44번)입니다. 브로카 영역은 말을 만들어 내고 발음하는 데 핵심이며, 손상되면 알아듣기는 해도 말이 잘 나오지 않습니다.','문법 구조 처리에도 관여합니다. 우반구 쪽은 하려던 행동을 멈추는 반응 억제에 관여합니다.','BN p.56 · ON p.326, p.376'],
+parstriangularis:['하전두회 삼각부','Pars triangularis','F','lang','좌반구에서는 브로카 영역의 일부(브로드만 45번)로, 말 산출에 관여합니다.','단어의 의미를 골라 꺼내고 문장을 이해·생성하는 데 관여합니다.','BN p.56 · ON p.326, p.376'],
+parsorbitalis:['하전두회 안와부','Pars orbitalis','F','lang','브로드만 47번에 해당합니다. 교재의 브로드만 표는 44·45번과 함께 브로카 영역으로 묶어 언어, 운동 계획, 인지 기능을 맡는다고 설명합니다.','의미 기억에서 필요한 정보를 통제하며 꺼내는 과정과, 말의 정서적 어조 처리에 관여합니다.','ON p.376'],
+lateralorbitofrontal:['외측 안와전두피질','Lateral orbitofrontal cortex','F','emo','안와전두피질은 정서와 의사결정을 맡습니다. 모든 감각 양식의 신호를 받아 바깥 자극이 지금 목표에 얼마나 중요한지 평가합니다. 뒤가쪽 부분은 이차 미각피질로, 맛을 포만감 같은 다른 감각과 통합합니다.','교재는 안와전두피질을 안쪽과 가쪽으로 나누지 않습니다. 가쪽은 보상·처벌 가치를 매기고 결과가 바뀌면 행동을 고치는 역전 학습에 더 관여한다고 알려져 있습니다.','BN p.366, p.615 · ON p.376'],
+medialorbitofrontal:['내측 안와전두피질','Medial orbitofrontal cortex','F','emo','교재는 안와전두피질을 복내측 전전두피질과 묶어 설명합니다. 과거 기억과 상상한 미래를 바탕으로 상황에 맞는 반응을 정하며, 손상되면 자제력이 떨어지고 결과를 생각하지 않은 채 쉽게 화를 내거나 공격적으로 행동합니다.','교재는 안쪽과 가쪽을 나누지 않습니다. 안쪽은 선택지의 주관적 가치를 계산하고 편도체와 연결되어 정서 반응을 조절하는 쪽으로 알려져 있습니다.','BN p.614~615, p.620 · ON p.376'],
+postcentral:['중심후회','Postcentral gyrus','P','somato','일차체성감각피질(S1)입니다. 시상을 거쳐 올라온 몸의 감각 정보가 피질에 처음 도착하는 곳으로, 촉각과 통증을 지각합니다.','압각, 진동, 관절 위치 감각도 여기서 처리하며, 운동피질처럼 신체 부위별 감각 지도가 있습니다.','FN p.185 · BN p.416 · ON p.376'],
+superiorparietal:['상두정소엽','Superior parietal lobule','P','attn','시각과 운동 정보를 통합하고, 만져서 물체를 알아보는 데(입체 인식) 관여합니다. 원하는 곳으로 주의를 자발적으로 옮기는 배측 주의 네트워크의 구성 영역입니다.','손을 뻗어 물건을 잡는 시각-운동 협응과 신체 도식에 관여합니다.','BN p.851 · ON p.376 · FN p.276'],
+inferiorparietal:['하두정소엽','Inferior parietal lobule','P','attn','모이랑(각회)을 중심으로 한 영역입니다. 모이랑은 읽기, 말, 지각에 관여하고 기본 모드 네트워크의 구성원입니다. 이 부근이 손상되면 반대쪽 공간을 알아차리지 못하는 무시증이 생길 수 있으며, 우반구 손상에서 더 흔합니다.','좌반구는 수 처리에도 관여합니다.','ON p.376 · BN p.851, p.866'],
+supramarginal:['모서리위이랑 (연상회)','Supramarginal gyrus','P','lang','언어 지각과 처리에 관여합니다.','좌반구는 말소리를 잠시 붙잡아 두는 음운 작업기억과 도구 사용 동작에 관여합니다. 우반구는 측두두정 접합부의 일부로, 예상 밖 자극으로 주의를 돌리는 복측 주의 네트워크에 속합니다(측두두정 접합부 자체의 설명은 BN p.851~852).','ON p.376'],
+precuneus:['쐐기앞소엽','Precuneus','P','self','기본 모드 네트워크의 주요 구성원입니다. 바깥 세계에 주의를 기울일 때는 활동이 줄고, 멍하니 딴생각을 하거나 자기를 돌아볼 때처럼 안으로 향한 사고에서 활동이 늘어납니다.','과거 경험을 떠올리는 일화기억 인출과 머릿속 장면 그리기에 관여합니다.','BN p.851'],
+superiortemporal:['상측두회','Superior temporal gyrus','T','aud','청각, 주의, 언어 이해에 관여합니다. 좌반구의 베르니케 영역은 말의 뜻을 이해하는 데 핵심이어서, 손상되면 말은 유창해도 이해가 크게 떨어집니다.','','ON p.327, p.376 · BN p.56'],
+transversetemporal:['횡측두회 (헤슐이랑)','Transverse temporal gyrus','T','aud','일차청각피질(A1)입니다. 시상의 안쪽무릎핵에서 올라온 청각 신호가 피질에 처음 도착하는 곳으로, 들을 수 있는 주파수 전체가 순서대로 배열된 지도가 있습니다.','교재는 일차청각피질이 측두엽에 있다고만 설명합니다. 그 위치가 이 이랑(헤슐이랑)이라는 점은 교재 밖 내용입니다.','BN p.320~321 · IN p.356 · ON p.376'],
+bankssts:['상측두구 둑','Banks of superior temporal sulcus','T','sem','','사람의 몸짓, 시선, 표정 같은 생물학적 움직임을 읽어 내고, 입 모양과 목소리를 합쳐 말소리를 지각하는 데 관여합니다.',''],
+middletemporal:['중측두회','Middle temporal gyrus','T','sem','교재의 브로드만 표(21번)는 시각 기억과 정서 인식을 맡는다고 설명합니다.','단어와 개념의 의미 지식을 저장하고 꺼내는 데 관여합니다. 뒤쪽 끝은 움직임 방향에 선택적으로 반응하는 MT 영역(BN p.287)과 이어집니다.','ON p.376'],
+inferiortemporal:['하측두회','Inferior temporal gyrus','T','visual','복측 시각 경로가 도달하는 하측두피질입니다. 형태, 얼굴, 색, 장소에 선택적으로 반응하는 뉴런 무리가 있고 시각 기억에 관여합니다.','','BN p.287 · ON p.376'],
+fusiform:['방추상회','Fusiform gyrus','T','visual','얼굴을 볼 때 활동하는 방추얼굴영역(FFA)이 있습니다. 집 사진에는 반응하지 않을 만큼 얼굴에 특화되어 있습니다.','좌반구에는 글자와 단어 모양을 인식하는 시각단어형태영역이 있어 읽기에 중요합니다.','BN p.290, p.292 · ON p.376'],
+temporalpole:['측두극','Temporal pole','T','sem','사회적 지식과 기억, 사회·정서 처리에 관여하며 후각과도 연결됩니다.','','ON p.376'],
+entorhinal:['내후각피질','Entorhinal cortex','T','mem','해마로 들어가는 주된 피질 입력 통로로, 기억의 형성·공고화·회상과 밀접합니다. 일정한 격자 무늬로 발화하는 격자세포가 있어 길 찾기에 쓰입니다. 후각망울에서 직접 입력도 받습니다.','','BN p.374, p.826 · ON p.376'],
+parahippocampal:['해마곁이랑','Parahippocampal gyrus','T','mem','집이나 장소 장면을 볼 때 활동하는 해마곁 장소영역(PPA)이 있습니다.','사건이 일어난 배경과 맥락 정보를 해마에 전달해 기억 형성을 돕습니다.','BN p.292, p.854'],
+pericalcarine:['새발톱고랑 주위 피질','Pericalcarine cortex','O','visual','일차시각피질(V1)입니다. 망막의 시각 정보가 시상을 거쳐 처음 도착하는 곳으로, 시야의 각 위치가 피질 위에 지도처럼 배열됩니다(망막위상 지도).','','BN p.271 · ON p.376'],
+cuneus:['쐐기소엽','Cuneus','O','visual','','새발톱고랑 위쪽의 시각피질(V1 위쪽 둑, V2, V3)입니다. 주로 시야의 아래쪽 절반에서 온 정보를 처리합니다.',''],
+lingual:['혀이랑 (설회)','Lingual gyrus','O','visual','','새발톱고랑 아래쪽의 시각피질입니다. 주로 시야의 위쪽 절반을 처리하며 색과 형태 분석에 관여합니다.',''],
+lateraloccipital:['외측 후두피질','Lateral occipital cortex','O','visual','','윤곽을 합쳐 사물의 형태를 알아보는 가쪽후두복합체(LOC)와 초기 시각 영역(V2~V4)의 가쪽 부분을 포함합니다.',''],
+rostralanteriorcingulate:['전대상피질 앞쪽','Rostral anterior cingulate cortex','C','emo','교재는 전대상피질을 앞뒤로 나누지 않고 설명합니다. 심박과 호흡 같은 몸속 상태를 감시해 필요한 신체 조절 수준을 정하고, 그 신체 감각에 만족이나 불쾌 같은 의미를 부여합니다. 통증의 정서적 측면에도 관여합니다.','앞뒤 구분은 교재 밖 내용입니다. 앞쪽은 정서 조절 쪽에 더 관여하며 편도체와 긴밀히 연결된다고 알려져 있습니다.','BN p.616~617, p.429 · ON p.376'],
+caudalanteriorcingulate:['전대상피질 뒤쪽','Caudal anterior cingulate cortex','C','exec','교재는 전대상피질을 앞뒤로 나누지 않고 설명합니다. 집행기능에서는 내측 전전두피질과 함께 다루어지며, 자기 행동과 실수를 감시하는 기능과 연결됩니다. 주의와 의사결정에도 관여합니다.','앞뒤 구분은 교재 밖 내용입니다. 뒤쪽은 반응이 충돌하거나 실수했을 때 이를 감지하는 쪽에 더 관여하며, 현출성 네트워크의 주요 지점으로 알려져 있습니다.','BN p.873~874 · ON p.376'],
+posteriorcingulate:['후대상피질','Posterior cingulate cortex','C','self','대상피질은 기본 모드 네트워크의 구성원입니다. 교재의 브로드만 표(23·31번)는 정서에 관여한다고 설명하며, 알츠하이머병에서 아밀로이드 플라크가 많이 쌓이는 곳이기도 합니다.','기본 모드 네트워크의 중심 허브로, 과거를 회상하거나 미래를 상상하거나 자기에 대해 생각할 때 활발합니다.','BN p.851, p.809 · ON p.376'],
+isthmuscingulate:['대상회 협부','Isthmus of cingulate gyrus','C','mem','교재의 브로드만 표는 이 부근의 팽대뒤피질(29·30번)이 기억과 길 찾기를 맡는다고 설명합니다.','대상회가 해마곁이랑으로 좁아지며 이어지는 부분으로, 팽대뒤피질과 맞닿습니다.','ON p.376'],
+insula:['섬엽','Insula','I','intero','가쪽고랑 속에 숨은 피질입니다. 몸속 상태를 감지하는 내수용감각과 미각(앞쪽에 일차 미각피질), 통증, 정서와 공감, 항상성에 관여합니다. 몸 안팎의 정보를 합쳐 정서적 사건을 평가합니다.','앞쪽은 중요한 자극을 골라내는 현출성 네트워크의 핵심으로 알려져 있습니다.','BN p.394, p.418, p.613 · IN p.632 · ON p.376'],
+caudate:['꼬리핵 (미상핵)','Caudate nucleus','BG','mctl','조가비핵과 함께 선조체를 이룹니다. 선조체는 피질의 명령을 받아 기저핵의 다른 부분으로 넘기며, 습관·절차 기억과 보상을 통한 학습에 중요합니다.','교재는 꼬리핵과 조가비핵의 역할을 나누지 않습니다. 꼬리핵은 전전두피질과 고리를 이루어 목표를 향한 행동 선택 쪽에 더 관여한다고 알려져 있습니다.','BN p.52 · IN p.694 · ON p.221'],
+putamen:['조가비핵 (피각)','Putamen','BG','mctl','꼬리핵과 함께 선조체를 이룹니다. 도파민 입력을 가장 많이 받고 움직임 조절과 가장 밀접한 부분이며, 반복으로 굳어지는 습관 학습에 중요합니다.','','BN p.469 · IN p.694 · ON p.221'],
+pallidum:['창백핵 (담창구)','Globus pallidus','BG','mctl','안쪽 부분이 기저핵의 주된 출력 영역입니다. 시상으로 억제 신호를 꾸준히 보내며, 이 억제를 늘리거나 줄여 움직임을 조절합니다.','','FN p.331 · BN p.465'],
+accumbens:['측좌핵','Nucleus accumbens','BG','emo','중뇌에서 오는 도파민 입력을 받는 보상 중추입니다. 보상을 향한 행동과 동기 부여에 관여합니다.','복측 선조체에 해당하며 보상 예측 학습에 관여합니다.','BN p.144, p.242, p.521'],
+hippocampus:['해마','Hippocampus','LS','mem','두 가지 기능에 필수입니다. 하나는 특정 사건을 시간·장소 맥락과 함께 떠올리는 일화기억이고, 다른 하나는 환경의 공간 표상입니다. 특정 위치에서 발화하는 장소세포가 있습니다.','','BN p.52, p.823~826'],
+amygdala:['편도체','Amygdala','LS','emo','측두엽 안쪽의 아몬드 모양 핵 무리입니다. 공포와 위협 자극에 대한 정서 반응을 만들고, 중립 자극과 위협적 사건을 연결하는 공포 기억 형성에 핵심입니다.','','BN p.52, p.556, p.608, p.611'],
+thalamus:['시상','Thalamus','DI','relay','감각 중계소이자 대뇌피질로 드나드는 관문입니다. 후각을 제외한 모든 감각 정보가 시상을 거쳐 해당 피질로 갑니다. 뇌간 망상체의 각성 신호도 시상을 거쳐 피질로 올라갑니다.','','BN p.54, p.415, p.850'],
+ventraldc:['복측 간뇌','Ventral diencephalon','DI','relay','시상 아래의 시상하부가 여기에 들어갑니다. 시상하부는 호르몬을 조절하고 체온 같은 항상성을 유지합니다. 기저핵 회로에 속하는 시상밑핵과 흑질도 포함됩니다.','이 구획은 FreeSurfer 프로그램이 하나로 묶은 것으로, 적색핵 등도 포함합니다. 교재는 흑질을 중뇌 구조로 설명합니다(BN p.55).','BN p.52~55'],
+cerebellum:['소뇌 피질','Cerebellar cortex','CB','mctl','움직임을 매끄럽고 제때 일어나게 조율하고 자세·시선 반사를 조절하며, 일부 단순한 학습을 맡습니다. 운동뿐 아니라 인지 기능에도 관여합니다.','가쪽 부분은 언어와 작업기억 같은 인지 기능에 기여한다고 알려져 있습니다.','BN p.56, p.338, p.472 · FN p.188'],
+brainstem:['뇌간','Brainstem','BS','relay','중뇌, 다리뇌, 숨뇌로 이루어집니다. 심박, 호흡, 수면 같은 생명 유지 기능을 조절하고 대부분의 뇌신경이 여기서 나옵니다. 망상체는 시상을 거쳐 피질을 깨우는 각성 신호를 보냅니다.','','FN p.188 · BN p.54, p.850 · BF p.63'],
+corpuscallosum:['뇌량','Corpus callosum','CC','conn','좌우 대뇌반구를 잇는 두꺼운 축삭 다발(백색질)입니다. 한쪽 반구의 정보가 반대쪽으로 건너갈 수 있게 합니다.','축삭 수는 약 2억 개로 알려져 있습니다.','BN p.50 · FN p.194']};
+const YEO={"lh.bankssts": [0, 21, 0, 17, 0, 0, 63], "lh.caudalanteriorcingulate": [0, 0, 0, 66, 0, 16, 18], "lh.caudalmiddlefrontal": [0, 0, 16, 0, 0, 38, 46], "lh.cuneus": [100, 0, 0, 0, 0, 0, 0], "lh.entorhinal": [0, 0, 0, 0, 100, 0, 0], "lh.fusiform": [56, 0, 13, 0, 31, 0, 0], "lh.inferiorparietal": [13, 0, 17, 0, 0, 19, 51], "lh.inferiortemporal": [0, 0, 33, 0, 40, 15, 12], "lh.isthmuscingulate": [17, 0, 0, 0, 0, 2, 80], "lh.lateraloccipital": [97, 0, 3, 0, 0, 0, 0], "lh.lateralorbitofrontal": [0, 0, 0, 6, 50, 19, 26], "lh.lingual": [100, 0, 0, 0, 0, 0, 0], "lh.medialorbitofrontal": [0, 0, 0, 0, 63, 0, 37], "lh.middletemporal": [0, 0, 12, 5, 2, 5, 76], "lh.parahippocampal": [36, 0, 2, 0, 25, 0, 37], "lh.paracentral": [0, 82, 0, 18, 0, 0, 0], "lh.parsopercularis": [0, 0, 3, 46, 0, 32, 19], "lh.parsorbitalis": [0, 0, 0, 0, 0, 11, 89], "lh.parstriangularis": [0, 0, 0, 26, 0, 17, 57], "lh.pericalcarine": [100, 0, 0, 0, 0, 0, 0], "lh.postcentral": [0, 95, 4, 1, 0, 0, 0], "lh.posteriorcingulate": [0, 12, 0, 38, 0, 24, 25], "lh.precentral": [0, 64, 19, 16, 0, 1, 0], "lh.precuneus": [15, 4, 9, 12, 0, 13, 47], "lh.rostralanteriorcingulate": [0, 0, 0, 0, 11, 0, 89], "lh.rostralmiddlefrontal": [0, 0, 0, 11, 4, 56, 28], "lh.superiorfrontal": [0, 12, 6, 18, 0, 11, 52], "lh.superiorparietal": [20, 12, 65, 0, 0, 4, 0], "lh.superiortemporal": [0, 49, 0, 11, 12, 0, 29], "lh.supramarginal": [0, 14, 23, 31, 0, 20, 12], "lh.frontalpole": [0, 0, 0, 0, 78, 0, 22], "lh.temporalpole": [0, 0, 0, 0, 100, 0, 0], "lh.transversetemporal": [0, 100, 0, 0, 0, 0, 0], "lh.insula": [0, 33, 0, 60, 0, 5, 3], "rh.bankssts": [0, 36, 0, 34, 0, 0, 30], "rh.caudalanteriorcingulate": [0, 0, 0, 62, 0, 23, 15], "rh.caudalmiddlefrontal": [0, 0, 19, 0, 0, 71, 9], "rh.cuneus": [100, 0, 0, 0, 0, 0, 0], "rh.entorhinal": [0, 0, 0, 0, 100, 0, 0], "rh.fusiform": [64, 0, 6, 0, 30, 0, 0], "rh.inferiorparietal": [12, 0, 16, 2, 0, 30, 40], "rh.inferiortemporal": [0, 0, 32, 0, 46, 16, 5], "rh.isthmuscingulate": [25, 0, 0, 0, 0, 6, 68], "rh.lateraloccipital": [98, 0, 2, 0, 0, 0, 0], "rh.lateralorbitofrontal": [0, 0, 0, 3, 56, 24, 18], "rh.lingual": [100, 0, 0, 0, 0, 0, 0], "rh.medialorbitofrontal": [0, 0, 0, 0, 58, 0, 42], "rh.middletemporal": [0, 0, 12, 7, 5, 13, 63], "rh.parahippocampal": [62, 0, 0, 0, 29, 0, 9], "rh.paracentral": [0, 75, 0, 25, 0, 0, 0], "rh.parsopercularis": [0, 0, 15, 51, 0, 33, 1], "rh.parsorbitalis": [0, 0, 0, 0, 0, 40, 60], "rh.parstriangularis": [0, 0, 0, 44, 0, 27, 29], "rh.pericalcarine": [100, 0, 0, 0, 0, 0, 0], "rh.postcentral": [0, 98, 2, 1, 0, 0, 0], "rh.posteriorcingulate": [0, 15, 0, 43, 0, 26, 16], "rh.precentral": [0, 63, 19, 18, 0, 0, 0], "rh.precuneus": [16, 5, 15, 8, 0, 17, 40], "rh.rostralanteriorcingulate": [0, 0, 0, 0, 2, 0, 98], "rh.rostralmiddlefrontal": [0, 0, 0, 9, 4, 76, 11], "rh.superiorfrontal": [0, 7, 6, 23, 0, 17, 47], "rh.superiorparietal": [21, 15, 64, 0, 0, 0, 0], "rh.superiortemporal": [0, 57, 0, 10, 11, 0, 23], "rh.supramarginal": [0, 19, 26, 42, 0, 13, 0], "rh.frontalpole": [0, 0, 0, 0, 84, 0, 16], "rh.temporalpole": [0, 0, 0, 0, 100, 0, 0], "rh.transversetemporal": [0, 100, 0, 0, 0, 0, 0], "rh.insula": [0, 36, 0, 58, 0, 5, 2]};
+const HEMI={lh:'좌반구',rh:'우반구',mid:'정중앙'};
+const CORT=new Set(Object.keys(R).slice(0,34));
+const $=id=>document.getElementById(id);
+const st={mode:'cat',iso:null,sel:null,hov:null,opa:1,gap:0};
+const meshes=[];
+const tour={on:false,i:0,list:[],cur:null,t0:0,phi:0,from:0,to:0,move:1,dwell:5,raf:0,ending:false};
+const PITCH=0.115; // 촬영 당시 고개 기울기를 표준 자세(MNI)에 가깝게 보정
+const canvas=$('c'),stage=$('stage');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true,preserveDrawingBuffer:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(32,1,.05,50);
+scene.add(new THREE.HemisphereLight(0xffffff,0x555a58,.72));
+const key=new THREE.DirectionalLight(0xffffff,.62);cam.add(key);key.position.set(-.6,.9,1);scene.add(cam);
+const root=new THREE.Group();scene.add(root);
+const ctl=new THREE.OrbitControls(cam,canvas);ctl.minDistance=.6;ctl.maxDistance=9;ctl.addEventListener('change',draw);
+let queued=false;function draw(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;renderer.render(scene,cam)})}
+function size(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();draw()}
+new ResizeObserver(size).observe(stage);
+const VIEWS={L:[-1,0,0],R:[1,0,0],F:[0,0,-1],B:[0,0,1],T:[0,1,0],U:[0,-1,0],D:[-.74,.3,-.6]};
+function view(k){const d=new THREE.Vector3(...VIEWS[k]).normalize().multiplyScalar(4.4);cam.up.set(0,k==='T'||k==='U'?0:1,k==='T'?-1:k==='U'?1:0);cam.position.copy(d);ctl.target.set(0,0,0);ctl.update();draw()}
+function b64(s,T){const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new T(u.buffer)}
+function domNet(m){const y=YEO[m.id];if(!y)return -1;return y.indexOf(Math.max(...y))}
+function groupOf(m,mode){return mode==='cat'?m.r[3]:mode==='lobe'?m.r[2]:domNet(m)}
+function groupDef(g,mode){return mode==='cat'?CAT[g]:mode==='lobe'?LOBE[g]:(g<0?NONE:NET[g])}
+function paint(){
+  for(const m of meshes){
+    const g=groupOf(m,st.mode),c=new THREE.Color(groupDef(g,st.mode)[1]);c.offsetHSL(0,0,m.shade);
+    m.mat.color.copy(c);
+    const inIso=st.iso===null||g===st.iso;
+    let o=1;if(!inIso)o=.045;else if(st.iso===null&&m.cort)o=st.opa;
+    if(tour.on&&tour.cur){if(m===tour.cur.m)o=1;else if(tour.cur.ghost)o=.1}
+    const hide=(m.h==='lh'&&!$('showL').checked)||(m.h==='rh'&&!$('showR').checked)||o<.01;
+    m.mesh.visible=!hide;m.pick=!hide&&o>.12;
+    m.mat.opacity=o;m.mat.transparent=o<1;m.mat.depthWrite=o>=.5;m.mesh.renderOrder=o<1?2:1;
+    const e=m===st.sel?.34:m===st.hov?.16:0;if(!(tour.on&&tour.cur&&m===tour.cur.m))m.mat.emissive.setScalar(e);
+    m.mesh.position.x=m.h==='lh'?-st.gap:m.h==='rh'?st.gap:0;
+  }
+  draw();
+}
+function legend(){
+  const counts=new Map();for(const m of meshes){const g=groupOf(m,st.mode);counts.set(g,(counts.get(g)||0)+1)}
+  const order=st.mode==='cat'?Object.keys(CAT):st.mode==='lobe'?Object.keys(LOBE):[0,1,2,3,4,5,6,-1];
+  $('legT').textContent=({cat:'기능별',lobe:'엽·구조별',net:'네트워크별'})[st.mode]+' 묶음 · 누르면 그 묶음만 보기';
+  $('legNote').textContent=st.mode==='net'?'Yeo 7 네트워크는 대뇌피질만 다룹니다. 각 영역은 가장 많이 겹치는 네트워크 색으로 칠했고, 영역을 누르면 겹침 비율이 나옵니다.':st.mode==='cat'?'영역마다 대표 역할 하나를 골라 칠했습니다. 실제로는 한 영역이 여러 기능에 참여합니다.':'대뇌피질은 엽 단위로, 속 구조는 해부학적 묶음 단위로 칠했습니다.';
+  const L=$('legend');L.textContent='';
+  for(const g of order){if(!counts.has(g))continue;const d=groupDef(g,st.mode),b=document.createElement('button');
+    b.setAttribute('aria-pressed',String(st.iso===g));
+    b.innerHTML='<span class="sw" style="background:'+d[1]+'"></span><span>'+d[0]+'</span><span class="n">'+counts.get(g)+'</span>';
+    b.onclick=()=>{st.iso=st.iso===g?null:g;legend();paint()};L.appendChild(b)}
+}
+function chip(d){return '<span class="chip"><span class="sw" style="background:'+d[1]+'"></span>'+d[0]+'</span>'}
+function info(){
+  const m=st.sel;if(!m)return;const r=m.r;let h='<div class="where">'+HEMI[m.h]+' · '+LOBE[r[2]][0]+'</div><h3>'+r[0]+'</h3><div class="en">'+r[1]+'</div><div class="chips">'+chip(CAT[r[3]])+chip(LOBE[r[2]])+'</div>'+(r[4]?'<p>'+r[4]+'</p>':'')+(r[5]?'<p class="extra"><span class="tag">교재 밖 보충</span>'+r[5]+'</p>':'')+'<p class="refs">'+(r[6]?'교재 근거: '+r[6]:'교재 5권에 이 영역에 대한 설명이 없습니다.')+'</p>';
+  const y=YEO[m.id];
+  if(y){h+='<p style="font-size:13px;color:var(--mute)">Yeo 7 네트워크와 겹치는 면적 ('+HEMI[m.h]+')</p><div class="bar">'+y.map((p,i)=>p?'<span title="'+NET[i][0]+' '+p+'%" style="width:'+p+'%;background:'+NET[i][1]+'"></span>':'').join('')+'</div><div class="netlist">'+y.map((p,i)=>[p,i]).filter(a=>a[0]>=5).sort((a,b)=>b[0]-a[0]).map(a=>NET[a[1]][0]+' '+a[0]+'%').join(' · ')+'</div>'}
+  $('info').innerHTML=h;
+}
+const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();
+function hit(ev){const b=canvas.getBoundingClientRect();ptr.set((ev.clientX-b.left)/b.width*2-1,-(ev.clientY-b.top)/b.height*2+1);ray.setFromCamera(ptr,cam);
+  const hs=ray.intersectObjects(meshes.filter(m=>m.pick).map(m=>m.mesh),false);return hs.length?hs[0].object.userData.m:null}
+let down=null;
+canvas.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY]});
+canvas.addEventListener('pointerup',e=>{if(!down)return;const moved=Math.hypot(e.clientX-down[0],e.clientY-down[1]);down=null;if(moved>5)return;const m=hit(e);if(m){st.sel=m;info();paint()}});
+canvas.addEventListener('pointermove',e=>{if(e.buttons||e.pointerType==='touch'||tour.on)return;const m=hit(e),t=$('tip');
+  if(m!==st.hov){st.hov=m;paint()}
+  if(m){const b=stage.getBoundingClientRect();t.textContent=(m.h==='mid'?'':HEMI[m.h]+' ')+m.r[0];t.style.display='block';t.style.left=(e.clientX-b.left)+'px';t.style.top=(e.clientY-b.top)+'px'}else t.style.display='none'});
+canvas.addEventListener('pointerleave',()=>{$('tip').style.display='none';if(st.hov){st.hov=null;paint()}});
+$('modes').onclick=e=>{const b=e.target.closest('button');if(!b)return;st.mode=b.dataset.mode;st.iso=null;for(const x of $('modes').children)x.setAttribute('aria-pressed',String(x===b));legend();paint()};
+$('views').onclick=e=>{const b=e.target.closest('button');if(b)view(b.dataset.v)};
+$('opa').oninput=e=>{st.opa=1-e.target.value/100*.93;paint()};
+$('gap').oninput=e=>{st.gap=e.target.value/100*.55;paint()};
+$('showL').onchange=$('showR').onchange=paint;
+
+// ── 자동 소개: 왼쪽 → 앞 → 오른쪽 → 뒤로 한 바퀴 돌며 부위를 하나씩 비춘다 ──
+// 겉에서 안 보이는 부위(안쪽 면·속 구조)는 나머지를 흐리게 해서 보여 준다.
+const HIDDEN=new Set(['paracentral','medialorbitofrontal','precuneus','entorhinal','parahippocampal','fusiform','pericalcarine','cuneus','lingual','rostralanteriorcingulate','caudalanteriorcingulate','posteriorcingulate','isthmuscingulate','insula','caudate','putamen','pallidum','accumbens','hippocampus','amygdala','thalamus','ventraldc','corpuscallosum']);
+const TAU=Math.PI*2,CAMD=4.4,CAMH=.85;
+function wpos(m){return m.mesh.localToWorld(m.cen.clone())}
+function firstSentence(r){const t=r[4]||r[5];let k=t.indexOf('다. ');if(k>=0&&k<32)k=t.indexOf('다. ',k+3);return k<0?t:t.slice(0,k+2)} // 첫 문장이 너무 짧으면 둘째 문장까지
+function buildTour(){root.updateMatrixWorld(true);const best={};
+  for(const m of meshes){const c=wpos(m);let p=Math.atan2(-c.z,-c.x);if(p<0)p+=TAU;if(!best[m.name]||p<best[m.name].p)best[m.name]={m,p,ghost:HIDDEN.has(m.name)}}
+  return Object.values(best).sort((a,b)=>a.p-b.p)}
+function tourCam(){cam.up.set(0,1,0);cam.position.set(-Math.cos(tour.phi)*CAMD,CAMH,-Math.sin(tour.phi)*CAMD);ctl.target.set(0,0,0);cam.lookAt(0,0,0)}
+function tourGo(i){
+  if(tour.cur)tour.cur.m.mat.emissive.setScalar(0);
+  if(i>=tour.list.length){tour.cur=null;tour.ending=true;tour.from=tour.phi;tour.to=TAU;tour.move=Math.max(.6,(TAU-tour.phi)/.8);tour.t0=performance.now();$('bubble').style.display='none';paint();return}
+  i=Math.max(0,i);tour.i=i;tour.ending=false;const s=tour.list[i];tour.cur=s;tour.from=tour.phi;tour.to=s.p;
+  tour.move=Math.min(2.6,Math.max(.5,Math.abs(tour.to-tour.from)/.8));
+  const m=s.m,r=m.r,txt=firstSentence(r);tour.dwell=2.6+txt.length*.045;tour.t0=performance.now();
+  st.sel=m;info();
+  const b=$('bubble');
+  b.innerHTML='<div class="k"><span class="sw" style="background:'+CAT[r[3]][1]+'"></span>'+CAT[r[3]][0]+' · '+LOBE[r[2]][0]+'</div><b>'+(m.h==='mid'?'':HEMI[m.h]+' ')+r[0]+'</b><p>'+txt+'</p><div class="f"><span>'+(i+1)+' / '+tour.list.length+'</span><button data-t="prev" title="키보드 ←">← 이전</button><button data-t="next" title="키보드 →">다음 →</button><button data-t="stop">멈춤</button></div>';
+  b.style.display='block';paint()}
+function tourFrame(now){
+  if(!tour.on)return;const t=(now-tour.t0)/1000,u=Math.min(1,t/tour.move),e=u<.5?2*u*u:1-Math.pow(-2*u+2,2)/2;
+  tour.phi=tour.from+(tour.to-tour.from)*e;tourCam();
+  if(tour.cur){const m=tour.cur.m,k=.42+.3*Math.sin(now/260);m.mat.emissive.copy(m.mat.color).multiplyScalar(k);
+    const v=wpos(m).project(cam),w=stage.clientWidth,h=stage.clientHeight,b=$('bubble'),bw=b.offsetWidth/2+10;
+    const px=(v.x+1)/2*w,py=(1-v.y)/2*h,x=Math.min(w-bw,Math.max(bw,px)),below=py<b.offsetHeight+70;
+    b.classList.toggle('below',below);b.style.left=x+'px';b.style.top=py+'px';b.style.setProperty('--tail',Math.min(92,Math.max(8,50+(px-x)/b.offsetWidth*100))+'%');
+    if(t>tour.move+tour.dwell)tourGo(tour.i+1);
+  }else if(tour.ending&&u>=1){renderer.render(scene,cam);stopTour();return}
+  renderer.render(scene,cam);tour.raf=requestAnimationFrame(tourFrame)}
+function startTour(){if(!meshes.length)return;
+  st.iso=null;st.opa=1;st.gap=0;st.hov=null;$('opa').value=0;$('gap').value=0;$('showL').checked=$('showR').checked=true;legend();
+  tour.list=buildTour();tour.on=true;tour.phi=0;tour.cur=null;$('tourBtn').setAttribute('aria-pressed','true');$('tourBtn').textContent='■ 멈춤';$('tip').style.display='none';
+  tourGo(0);tour.raf=requestAnimationFrame(tourFrame)}
+function stopTour(){if(!tour.on)return;tour.on=false;cancelAnimationFrame(tour.raf);if(tour.cur)tour.cur.m.mat.emissive.setScalar(0);tour.cur=null;
+  $('bubble').style.display='none';$('tourBtn').setAttribute('aria-pressed','false');$('tourBtn').textContent='▶ 자동 소개';ctl.update();paint()}
+$('tourBtn').onclick=()=>tour.on?stopTour():startTour();
+$('bubble').onclick=e=>{const t=e.target.dataset.t;if(t==='stop')stopTour();else if(t==='next')tourGo(tour.i+1);else if(t==='prev')tourGo(tour.i-1)};
+ctl.addEventListener('start',()=>{if(tour.on)stopTour()});
+addEventListener('keydown',e=>{if(!tour.on||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='ArrowRight'){e.preventDefault();tourGo(tour.i+1)}else if(e.key==='ArrowLeft'){e.preventDefault();tourGo(tour.ending?tour.list.length-1:tour.i-1)}else if(e.key==='Escape'){e.preventDefault();stopTour()}});
+size();view('D');legend();
+fetch('brain.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(data=>{
+  data.forEach((d,i)=>{
+    const [h,name]=d.id.split('.'),r=R[name];if(!r)return;
+    const q=b64(d.v,Int16Array),pos=new Float32Array(q.length);
+    for(let k=0;k<q.length;k+=3){pos[k]=q[k]/32767;pos[k+1]=q[k+2]/32767;pos[k+2]=-q[k+1]/32767}
+    let cx=0,cy=0,cz=0;for(let k=0;k<pos.length;k+=3){cx+=pos[k];cy+=pos[k+1];cz+=pos[k+2]}const n3=pos.length/3,cen=new THREE.Vector3(cx/n3,cy/n3,cz/n3);
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setIndex(new THREE.BufferAttribute(b64(d.f,Uint16Array),1));geo.computeVertexNormals();
+    const mat=new THREE.MeshStandardMaterial({roughness:.72,metalness:0,side:THREE.DoubleSide});
+    const mesh=new THREE.Mesh(geo,mat),m={id:d.id,h,name,r,mesh,mat,cort:CORT.has(name),shade:((i*37)%7-3)*.018,pick:true,cen};
+    mesh.userData.m=m;root.add(mesh);meshes.push(m)});
+  root.rotation.x=PITCH;
+  $('status').style.display='none';legend();paint();
+}).catch(err=>{$('status').textContent='뇌 모델 파일(brain.json)을 불러오지 못했습니다. 페이지를 새로 고쳐 보세요. ('+err.message+')'});
+</script>
+</body>
+</html>
